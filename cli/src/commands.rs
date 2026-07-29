@@ -107,6 +107,7 @@ pub fn is_top_level_command(value: &str) -> bool {
             | "back"
             | "forward"
             | "reload"
+            | "stop"
             | "read"
             | "click"
             | "dblclick"
@@ -783,6 +784,34 @@ fn parse_bare_command(
     Ok(json!({ "id": id, "action": action }))
 }
 
+/// Parses `reload [--hard]`.
+fn parse_reload_command(rest: &[&str], id: &str, batch_item: bool) -> Result<Value, ParseError> {
+    const FLAGS: &[FlagSpec] = &[FlagSpec {
+        name: "--hard",
+        aliases: &[],
+        takes_value: false,
+    }];
+    let mut hard = false;
+    let mut scanner = ArgScanner::new(
+        rest,
+        FLAGS,
+        "reload",
+        "reload [--hard]",
+        batch_item,
+        DashPolicy::Reject,
+    );
+    while let Some(arg) = scanner.next()? {
+        match arg {
+            ScannedArg::BoolFlag("--hard") => hard = true,
+            ScannedArg::Data(_) => {}
+            ScannedArg::BoolFlag(name) | ScannedArg::ValueFlag { name, .. } => {
+                unreachable!("reload flag {name} has no handler")
+            }
+        }
+    }
+    Ok(json!({ "id": id, "action": "reload", "hard": hard }))
+}
+
 /// Parses a command whose only flag is `--clear`.
 fn parse_clear_command(
     rest: &[&str],
@@ -933,7 +962,10 @@ fn parse_command_inner(
         }
         "back" => parse_bare_command(&rest, &id, "back", &[], "back", batch_item),
         "forward" => parse_bare_command(&rest, &id, "forward", &[], "forward", batch_item),
-        "reload" => parse_bare_command(&rest, &id, "reload", &[], "reload", batch_item),
+        // fleetmux fork: `--hard` bypasses the cache (Page.reload{ignoreCache:true}).
+        "reload" => parse_reload_command(&rest, &id, batch_item),
+        // fleetmux fork: abort the current page load (Page.stopLoading).
+        "stop" => parse_bare_command(&rest, &id, "stop", &[], "stop", batch_item),
         "read" => parse_read(&rest, &id, flags),
         "webmcp" => parse_webmcp(&rest, &id),
         "poppy" => parse_poppy(&rest, &id),
@@ -6349,6 +6381,22 @@ mod tests {
     fn test_reload() {
         let cmd = parse_command(&args("reload"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "reload");
+        assert_eq!(cmd["hard"], false, "plain reload does not bypass the cache");
+    }
+
+    #[test]
+    fn test_reload_hard() {
+        // `reload --hard` → Page.reload{ignoreCache:true} (fleetmux ⌘⇧R).
+        let cmd = parse_command(&args("reload --hard"), &default_flags()).unwrap();
+        assert_eq!(cmd["action"], "reload");
+        assert_eq!(cmd["hard"], true);
+    }
+
+    #[test]
+    fn test_stop() {
+        // `stop` → Page.stopLoading (fleetmux ⌘.).
+        let cmd = parse_command(&args("stop"), &default_flags()).unwrap();
+        assert_eq!(cmd["action"], "stop");
     }
 
     // === Core Actions ===

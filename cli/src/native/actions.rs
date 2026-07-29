@@ -4557,7 +4557,8 @@ fn dispatch_cdp_action<'a>(
             "uncheck" => handle_uncheck(cmd, state).await,
             "back" => Box::pin(handle_history(state, -1)).await,
             "forward" => Box::pin(handle_history(state, 1)).await,
-            "reload" => handle_reload(state).await,
+            "reload" => handle_reload(cmd, state).await,
+            "stop" => handle_stop(state).await,
             "cookies_get" => handle_cookies_get(cmd, state).await,
             "cookies_set" => handle_cookies_set(cmd, state).await,
             "cookies_clear" => handle_cookies_clear(state).await,
@@ -12620,12 +12621,19 @@ async fn handle_history(state: &mut DaemonState, delta: i64) -> Result<Value, St
     Ok(json!({ "url": url, "refsValid": refs_valid }))
 }
 
-async fn handle_reload(state: &mut DaemonState) -> Result<Value, String> {
+async fn handle_reload(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
+    // `--hard` → Page.reload{ignoreCache:true} (cache-bypass, like Chrome ⌘⇧R). Default is a normal reload.
+    let hard = cmd.get("hard").and_then(|v| v.as_bool()).unwrap_or(false);
     let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
     let session_id = mgr.active_session_id()?.to_string();
 
+    let reload_params = if hard {
+        Some(json!({ "ignoreCache": true }))
+    } else {
+        None
+    };
     mgr.client
-        .send_command_no_params("Page.reload", Some(&session_id))
+        .send_command("Page.reload", reload_params, Some(&session_id))
         .await?;
 
     let mut rx = mgr.client.subscribe();
@@ -12648,6 +12656,20 @@ async fn handle_reload(state: &mut DaemonState) -> Result<Value, String> {
 
     let url = mgr.get_url().await.unwrap_or_default();
     state.ref_map.invalidate_page(&session_id);
+    Ok(json!({ "url": url }))
+}
+
+/// `stop`: abort the in-flight page load (CDP Page.stopLoading, like the browser's stop button / Esc).
+/// fleetmux ⌘.. Returns immediately — nothing to wait for.
+async fn handle_stop(state: &mut DaemonState) -> Result<Value, String> {
+    let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
+    let session_id = mgr.active_session_id()?.to_string();
+    mgr.client
+        .send_command_no_params("Page.stopLoading", Some(&session_id))
+        .await?;
+    // Return `{url}` like reload/back/forward — a bare `{stopped:true}` collides with the recording-restart
+    // output formatter (output.rs). fleetmux only checks exit status, but keep the CLI human output sane.
+    let url = mgr.get_url().await.unwrap_or_default();
     Ok(json!({ "url": url }))
 }
 
@@ -15257,7 +15279,7 @@ async fn handle_vitals(cmd: &Value, state: &mut DaemonState) -> Result<Value, St
         let mgr = state.browser.as_mut().ok_or("Browser not launched")?;
         let _ = mgr.navigate(&url, WaitUntil::Load, timeout_ms).await?;
     } else {
-        handle_reload(state).await?;
+        handle_reload(&json!({}), state).await?; // normal reload (no cache bypass)
     }
 
     // Give layout shifts and React effects a chance to settle.

@@ -230,6 +230,7 @@ pub const SPECS: &[CommandSpec] = &[
     command!("state_rename", false, Protocols::ALL),
     command!("state_save", true, Protocols::ALL),
     command!("state_show", false, Protocols::ALL),
+    command!("stop", true, Protocols::CDP),
     command!("storage_clear", true, Protocols::ALL, StorageClear),
     command!("storage_get", true, Protocols::ALL, StorageGet),
     command!("storage_set", true, Protocols::ALL, StorageSet),

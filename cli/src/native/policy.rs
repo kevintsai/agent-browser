@@ -20,6 +20,7 @@ pub const ACTION_CATEGORIES: &[(&str, &[&str])] = &[
             "back",
             "forward",
             "reload",
+            "stop",
             "tab_new",
             "pushstate",
         ],

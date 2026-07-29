@@ -145,6 +145,10 @@ pub async fn run_daemon(session: &str) {
     let version_path = SessionFile::Version.path_in(&socket_dir, session);
     let _ = fs::write(&version_path, env!("CARGO_PKG_VERSION"));
 
+    // Fork build id sidecar (see `SessionFile::Build`).
+    let build_path = SessionFile::Build.path_in(&socket_dir, session);
+    let _ = fs::write(&build_path, crate::output::full_version());
+
     // A daemon that a `close` started runs without the ceiling. The marker
     // says so while it runs, so a later command for the session applies the
     // ceiling again instead of keeping an uncapped daemon for good.
@@ -169,6 +173,7 @@ pub async fn run_daemon(session: &str) {
         if owns_session(&socket_dir, session, process::id()) {
             let _ = fs::remove_file(&pid_path);
             let _ = fs::remove_file(&version_path);
+            let _ = fs::remove_file(&build_path);
             let _ = fs::remove_file(SessionFile::Exempt.path_in(&socket_dir, session));
         }
         let _ = fs::remove_file(pending_socket_path(&socket_path));

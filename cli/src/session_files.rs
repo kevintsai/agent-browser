@@ -21,6 +21,10 @@ pub enum SessionFile {
     Pid,
     /// Version of the running daemon.
     Version,
+    /// Fork build id of the running daemon (`crate::output::full_version`), read
+    /// by fleetmux to reap daemons left over from another build. Separate from
+    /// `Version`, which stays clean semver for the daemon/CLI compat check.
+    Build,
     /// Fingerprint of the options the daemon was started with.
     Config,
     /// Port of the stream server.
@@ -63,6 +67,7 @@ impl SessionFile {
         SessionFile::Port,
         SessionFile::Pid,
         SessionFile::Version,
+        SessionFile::Build,
         SessionFile::Config,
         SessionFile::Stream,
         SessionFile::Engine,
@@ -83,6 +88,7 @@ impl SessionFile {
             SessionFile::Port => "port",
             SessionFile::Pid => "pid",
             SessionFile::Version => "version",
+            SessionFile::Build => "build",
             SessionFile::Config => "config",
             SessionFile::Stream => "stream",
             SessionFile::Engine => "engine",
@@ -110,6 +116,7 @@ impl SessionFile {
             | SessionFile::Engine
             | SessionFile::Provider
             | SessionFile::Extensions
+            | SessionFile::Build
             | SessionFile::Exempt => true,
             SessionFile::Target
             | SessionFile::Attach

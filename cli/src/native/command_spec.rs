@@ -235,6 +235,7 @@ pub const SPECS: &[CommandSpec] = &[
     command!("storage_set", true, Protocols::ALL, StorageSet),
     command!("stream_disable", false, Protocols::ALL),
     command!("stream_enable", false, Protocols::ALL),
+    command!("stream_refresh", false, Protocols::CDP),
     command!("stream_status", false, Protocols::ALL),
     command!("styles", true, Protocols::ALL, Styles),
     command!("swipe", true, Protocols::ALL),

@@ -405,6 +405,7 @@ mod tests {
         "set_media",
         "stream_disable",
         "stream_enable",
+        "stream_refresh",
         "stream_status",
         "tab_close",
         "tab_keep",

@@ -419,7 +419,7 @@ async fn send_viewport(
 
 async fn update_stream_viewport(state: &DaemonState, (width, height, _): Viewport) {
     if let Some(ref server) = state.stream_server {
-        server.set_viewport(width as u32, height as u32).await;
+        server.set_viewport(width as u32, height as u32, 1.0).await;
     }
 }
 

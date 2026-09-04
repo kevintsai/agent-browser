@@ -3406,7 +3406,9 @@ impl BrowserManager {
     }
 
     /// Screencast captures the actual content area, not the emulated CSS
-    /// viewport, so resize the content area to match.
+    /// viewport, so resize the content area to match. In CSS (DIP) pixels, not
+    /// device pixels: the compositor multiplies by the device scale factor
+    /// itself, and device pixels here would leave most of the capture blank.
     pub async fn sync_contents_size(&self, width: i32, height: i32) {
         if let Ok(target_id) = self.active_target_id() {
             if let Ok(window_info) = self

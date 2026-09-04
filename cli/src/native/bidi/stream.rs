@@ -293,7 +293,7 @@ async fn capture(live: &FirefoxLive, quality: f64) -> Option<Shot> {
 /// Publishes a frame together with the viewport it was captured at, so both describe the tab shown.
 async fn publish_frame(shot: &Shot, server: &StreamServer) {
     if shot.width > 0 && shot.height > 0 && server.viewport().await != (shot.width, shot.height) {
-        server.set_viewport(shot.width, shot.height).await;
+        server.set_viewport(shot.width, shot.height, 1.0).await;
         server
             .broadcast_status(true, false, shot.width, shot.height, "firefox")
             .await;

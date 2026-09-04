@@ -124,6 +124,7 @@ pub(super) async fn cdp_event_loop(
     cdp_session_id: Arc<RwLock<Option<String>>>,
     viewport_width: Arc<Mutex<u32>>,
     viewport_height: Arc<Mutex<u32>>,
+    viewport_scale: Arc<Mutex<f64>>,
     last_tabs: Arc<RwLock<Vec<Value>>>,
     last_engine: Arc<RwLock<String>>,
     recording: Arc<Mutex<bool>>,
@@ -171,6 +172,7 @@ pub(super) async fn cdp_event_loop(
 
                 let vw = *viewport_width.lock().await;
                 let vh = *viewport_height.lock().await;
+                let vscale = *viewport_scale.lock().await;
 
                 let eng = last_engine.read().await.clone();
                 let supports_screencast =
@@ -178,14 +180,19 @@ pub(super) async fn cdp_event_loop(
                 let supports_same_document_navigation = true;
 
                 if supports_screencast {
+                    // `maxWidth`/`maxHeight` are DEVICE pixels: the compositor surface is the CSS viewport
+                    // times `deviceScaleFactor`, and Chrome downscales the capture to fit the cap. Capping
+                    // at the CSS size therefore throws away a Retina client's extra resolution — the client
+                    // then upscales a 1x image and every glyph goes soft.
+                    let (cap_w, cap_h) = super::capture_dims(vw, vh, vscale);
                     let _ = client_arc
                         .send_command(
                             "Page.startScreencast",
                             Some(json!({
                                 "format": "jpeg",
                                 "quality": screencast_config.quality,
-                                "maxWidth": screencast_config.max_width.unwrap_or(vw),
-                                "maxHeight": screencast_config.max_height.unwrap_or(vh),
+                                "maxWidth": screencast_config.max_width.unwrap_or(cap_w),
+                                "maxHeight": screencast_config.max_height.unwrap_or(cap_h),
                                 "everyNthFrame": 1,
                             })),
                             session_id.as_deref(),
@@ -295,7 +302,9 @@ pub(super) async fn cdp_event_loop(
                             let session_changed = new_session_id != session_id;
                             let new_vw = *viewport_width.lock().await;
                             let new_vh = *viewport_height.lock().await;
-                            let viewport_changed = new_vw != vw || new_vh != vh;
+                            let new_vscale = *viewport_scale.lock().await;
+                            let viewport_changed =
+                                new_vw != vw || new_vh != vh || new_vscale != vscale;
                             if client_changed || session_changed || viewport_changed {
                                 // The watch retains its latest value across CDP
                                 // restarts. Invalidate it before stopping so a
@@ -472,13 +481,15 @@ pub(super) async fn cdp_event_loop(
                                             let active_session = cdp_session_id.read().await;
                                             let active_vw = viewport_width.lock().await;
                                             let active_vh = viewport_height.lock().await;
+                                            let active_vscale = viewport_scale.lock().await;
                                             let frame_is_current = same_client
                                                 && session_matches(
                                                     active_session.as_deref(),
                                                     evt.session_id.as_deref(),
                                                 )
                                                 && *active_vw == vw
-                                                && *active_vh == vh;
+                                                && *active_vh == vh
+                                                && *active_vscale == vscale;
                                             if !frame_is_current {
                                                 continue;
                                             }
@@ -869,6 +880,8 @@ mod tests {
             cdp_session_id.clone(),
             viewport_width.clone(),
             Arc::new(Mutex::new(720)),
+            // fork: capture scale (see `capture_dims`); 1.0 keeps upstream's CSS-pixel behaviour.
+            Arc::new(Mutex::new(1.0f64)),
             last_tabs.clone(),
             Arc::new(RwLock::new(engine.to_string())),
             Arc::new(Mutex::new(false)),
@@ -1460,6 +1473,8 @@ mod tests {
             Arc::new(RwLock::new(Some("S-ACTIVE".to_string()))),
             Arc::new(Mutex::new(1280)),
             Arc::new(Mutex::new(720)),
+            // fork: capture scale (see `capture_dims`); 1.0 keeps upstream's CSS-pixel behaviour.
+            Arc::new(Mutex::new(1.0f64)),
             Arc::new(RwLock::new(Vec::new())),
             Arc::new(RwLock::new("chrome".to_string())),
             Arc::new(Mutex::new(false)),

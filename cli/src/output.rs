@@ -5936,6 +5936,7 @@ SPA:
                              history.pushState + popstate/navigate events for other frameworks
 
 Init scripts:
+  addinitscript <js|@file>   Run a script at document-start in every tab of the session; prints its id
   removeinitscript <id>      Remove a registered script from every tab in the session
 
 Batch:

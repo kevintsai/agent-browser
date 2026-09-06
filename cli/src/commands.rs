@@ -173,6 +173,7 @@ pub fn is_top_level_command(value: &str) -> bool {
             | "web-vitals"
             | "a11y"
             | "pushstate"
+            | "addinitscript"
             | "removeinitscript"
             | "session"
             | "mcp"
@@ -3018,6 +3019,32 @@ fn parse_command_inner(
             Ok(json!({ "id": id, "action": "pushstate", "url": url }))
         }
 
+        // === Add init script ===
+        // The daemon has handled `addinitscript` all along (native/actions.rs); only the CLI entry point
+        // was missing, so the action was reachable over the daemon socket but not from the command line.
+        // `@file` mirrors the convention `webmcp invoke --params` already uses for large payloads.
+        "addinitscript" => {
+            let raw = rest.first().ok_or_else(|| ParseError::MissingArguments {
+                context: "addinitscript".to_string(),
+                usage: "addinitscript <script|@file>",
+            })?;
+            let script = if let Some(path) = raw.strip_prefix('@') {
+                if path.is_empty() {
+                    return Err(ParseError::InvalidValue {
+                        message: "Missing file path after '@'".to_string(),
+                        usage: "addinitscript @script.js",
+                    });
+                }
+                std::fs::read_to_string(path).map_err(|error| ParseError::InvalidValue {
+                    message: format!("Unable to read init script file '{}': {}", path, error),
+                    usage: "addinitscript @script.js",
+                })?
+            } else {
+                (*raw).to_string()
+            };
+            Ok(json!({ "id": id, "action": "addinitscript", "script": script }))
+        }
+
         // === Remove init script ===
         "removeinitscript" => {
             let identifier = rest.first().ok_or_else(|| ParseError::MissingArguments {
@@ -5623,6 +5650,18 @@ mod tests {
         let cmd = parse_command(&args("pushstate /foo"), &default_flags()).unwrap();
         assert_eq!(cmd["action"], "pushstate");
         assert_eq!(cmd["url"], "/foo");
+    }
+
+    #[test]
+    fn test_addinitscript_command() {
+        let cmd = parse_command(&args("addinitscript console.log(1)"), &default_flags()).unwrap();
+        assert_eq!(cmd["action"], "addinitscript");
+        assert_eq!(cmd["script"], "console.log(1)");
+    }
+
+    #[test]
+    fn test_addinitscript_requires_a_script() {
+        assert!(parse_command(&args("addinitscript"), &default_flags()).is_err());
     }
 
     #[test]

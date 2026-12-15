@@ -949,6 +949,14 @@ async fn dispatch_input(
                     .await;
             }
         }
+        // fleetmux fork: text an input method is still composing.
+        "input_ime_composition" => {
+            if let Some(params) = super::text_input::composition_params(parsed) {
+                let _ = client
+                    .send_command_no_wait("Input.imeSetComposition", Some(params), session_id)
+                    .await;
+            }
+        }
         "input_read_clipboard" => {
             let cut = parsed.get("cut").and_then(|v| v.as_bool()).unwrap_or(false);
             if cut {
@@ -1094,6 +1102,7 @@ fn is_user_input_message_type(msg_type: &str) -> bool {
             | "input_keyboard"
             | "input_touch"
             | "input_insert_text"
+            | "input_ime_composition"
             | "input_read_clipboard"
     )
 }
@@ -1109,6 +1118,7 @@ mod tests {
             "input_keyboard",
             "input_touch",
             "input_insert_text",
+            "input_ime_composition",
             "input_read_clipboard",
         ] {
             assert!(is_user_input_message_type(msg_type));

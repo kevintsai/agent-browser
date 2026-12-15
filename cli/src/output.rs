@@ -6465,8 +6465,8 @@ fn format_state_show_text(data: &serde_json::Value) -> Option<String> {
 }
 
 /// Build marker for the fleetmux self-maintained fork (byte-identical to the official release except the
-/// `stream refresh` / navigate-repaint patch, the device-pixel screencast cap, and the page-tool (CDP
-/// `WebMCP`) events pushed onto the stream).
+/// `stream refresh` / navigate-repaint patch, the device-pixel screencast cap, the page-tool (CDP
+/// `WebMCP`) events pushed onto the stream, and text-input targets + IME composition on the stream).
 ///
 /// **Bump this on every behaviour-changing fork patch.** fleetmux compares it against each live daemon's
 /// `.build` sidecar and only reaps + respawns daemons whose build differs — leave it alone and a
@@ -6474,7 +6474,7 @@ fn format_state_show_text(data: &serde_json::Value) -> Option<String> {
 /// `CARGO_PKG_VERSION` stays clean semver (daemon↔CLI compat check in `connection.rs`, the `.version` file,
 /// and wire/MCP `version` JSON all rely on an exact match). Lets `agent-browser --version` reveal at a glance
 /// that PATH is the fork, not a stray official 0.32.3.
-pub const FORK_VERSION_MARKER: &str = "+fleetmux.7";
+pub const FORK_VERSION_MARKER: &str = "+fleetmux.9";
 
 /// The fork build id: `CARGO_PKG_VERSION` + [`FORK_VERSION_MARKER`] (e.g. `0.32.3+fleetmux`). Single source of
 /// truth shared by `--version` (below) and the `<session>.build` sidecar the daemon writes (`native/daemon.rs`).
@@ -6860,9 +6860,22 @@ mod tests {
         // The `.build` sidecar (native/daemon.rs) and `--version` MUST agree — both go through full_version().
         // fleetmux's stale-daemon detection compares this exact token to the `.build` file contents.
         let v = super::full_version();
-        assert!(v.starts_with(env!("CARGO_PKG_VERSION")), "must lead with clean semver: {v}");
-        assert!(v.ends_with(super::FORK_VERSION_MARKER), "must carry the fork marker: {v}");
-        assert_eq!(v, format!("{}{}", env!("CARGO_PKG_VERSION"), super::FORK_VERSION_MARKER));
+        assert!(
+            v.starts_with(env!("CARGO_PKG_VERSION")),
+            "must lead with clean semver: {v}"
+        );
+        assert!(
+            v.ends_with(super::FORK_VERSION_MARKER),
+            "must carry the fork marker: {v}"
+        );
+        assert_eq!(
+            v,
+            format!(
+                "{}{}",
+                env!("CARGO_PKG_VERSION"),
+                super::FORK_VERSION_MARKER
+            )
+        );
     }
 
     #[test]

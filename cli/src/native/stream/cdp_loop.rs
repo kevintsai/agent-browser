@@ -233,6 +233,8 @@ pub(super) async fn cdp_event_loop(
     // fleetmux fork: kept across screencast restarts (a resize or `stream refresh` restarts the cast), so
     // an invocation already in flight still gets its tool name. Bounded by `WEBMCP_INFLIGHT_LIMIT`.
     let mut in_flight = InFlightTools::default();
+    // fleetmux fork: the text-input reporter registered for (client, session), removed before the next one.
+    let mut text_input: Option<(Arc<CdpClient>, Option<String>, String)> = None;
     loop {
         tokio::select! {
             changed = shutdown_rx.changed() => {
@@ -313,6 +315,23 @@ pub(super) async fn cdp_event_loop(
                 {
                     let mut sc = screencasting.lock().await;
                     *sc = supports_screencast;
+                }
+
+                // fleetmux fork: tell viewers when the page's focus can take composed text (see `text_input`).
+                if let Some((old_client, old_session, identifier)) = text_input.take() {
+                    if Arc::ptr_eq(&old_client, &client_arc) {
+                        super::text_input::uninstall(
+                            &old_client,
+                            old_session.as_deref(),
+                            &identifier,
+                        )
+                        .await;
+                    }
+                }
+                if eng == "chrome" {
+                    text_input = super::text_input::install(&client_arc, session_id.as_deref())
+                        .await
+                        .map(|id| (Arc::clone(&client_arc), session_id.clone(), id));
                 }
 
                 let rec = *recording.lock().await;
@@ -644,6 +663,17 @@ pub(super) async fn cdp_event_loop(
                                                 error.text, error.url, error.line, error.column,
                                             );
                                             let _ = frame_tx.send(msg.to_string());
+                                        }
+                                    } else if evt.method == "Runtime.bindingCalled" {
+                                        if session_matches(
+                                            session_id.as_deref(),
+                                            evt.session_id.as_deref(),
+                                        ) {
+                                            if let Some(msg) =
+                                                super::text_input::message(&evt.params)
+                                            {
+                                                let _ = frame_tx.send(msg.to_string());
+                                            }
                                         }
                                     } else if evt.method == "WebMCP.toolInvoked" {
                                         // A page tool was invoked. The event is a broadcast: it fires whoever

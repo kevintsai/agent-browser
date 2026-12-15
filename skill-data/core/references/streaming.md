@@ -68,6 +68,7 @@ Every message is JSON text with a `type` field.
 - `tabs`: the current tab list, sent on connect when tabs are known and on change.
 - `url`: on Chrome, full-document, History API, and fragment navigation in the active tab's main frame. Child-frame and background-tab navigation is ignored.
 - `console`: console events.
+- `text-input-target` (fleetmux fork): whether the page's focus can take composed text, `{"composes": true, "rect": {"x", "y", "width", "height"}}` in CSS pixels. Sent on attach and when focus or the caret moves. Password, read-only, and disabled fields report `false`; focus inside a cross-origin iframe is not reported.
 
 Status, tabs, url, and console travel on an ordered channel: they are delivered in order and are never replaced by a newer message the way frames are. They are not unconditionally durable. A client that falls far enough behind can lag out of that channel and lose messages it never saw, so treat console output as a live feed, not an audit log.
 
@@ -77,6 +78,7 @@ Status, tabs, url, and console travel on an ordered channel: they are delivered 
 {"type": "input_mouse", "eventType": "mousePressed", "x": 40, "y": 40, "button": "left", "clickCount": 1}
 {"type": "input_keyboard", "eventType": "keyDown", "key": "a", "text": "a"}
 {"type": "input_touch", "eventType": "touchStart", "touchPoints": []}
+{"type": "input_ime_composition", "text": "ㄋㄧˇ", "selectionStart": 3, "selectionEnd": 3}
 {"type": "config", "maxFps": 10}
 {"type": "config", "pacing": "ack"}
 {"type": "ack", "seq": 41}

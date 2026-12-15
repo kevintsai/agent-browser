@@ -458,6 +458,7 @@ const ALLOWED_COMMANDS: &[&str] = &[
     "vitals",
     "web-vitals",
     "pushstate",
+    "addinitscript",
     "removeinitscript",
     "skills",
 ];

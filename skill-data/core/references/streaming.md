@@ -102,6 +102,8 @@ Under ack pacing one frame is in flight at a time, so the rate is one frame per 
 
 The two settings compose: `pacing` bounds how much is in flight, `maxFps` bounds the rate. A constrained preview usually wants both.
 
+The browser captures at the highest `maxFps` among the connected clients, so capping every client also saves the browser the work of encoding frames nobody takes. One uncapped client keeps capture at full rate. When a page stops changing, its final picture is captured again if a cap caused it to be skipped, so a capped client never stays on an older one.
+
 ## Limitations
 
 - Localhost only. Exposing the stream beyond the machine is the embedder's job (tunnel, proxy, or port forward), and the same-origin rule applies to browser clients.

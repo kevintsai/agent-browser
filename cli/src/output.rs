@@ -5225,6 +5225,7 @@ Notes:
     click stays responsive behind a burst of mouse moves.
   - Clients can cap their own frame rate by sending
     {"type":"config","maxFps":N} (1-120, 0 = uncapped, per client).
+    The browser captures at the highest cap among connected clients.
   - Clients that send {"type":"config","pacing":"ack"} receive one frame at
     a time and acknowledge it with {"type":"ack","seq":N}, so a client that
     stalls never drains a backlog of stale frames. Default is "push", where
@@ -6466,7 +6467,8 @@ fn format_state_show_text(data: &serde_json::Value) -> Option<String> {
 
 /// Build marker for the fleetmux self-maintained fork (byte-identical to the official release except the
 /// `stream refresh` / navigate-repaint patch, the device-pixel screencast cap, the page-tool (CDP
-/// `WebMCP`) events pushed onto the stream, and text-input targets + IME composition on the stream).
+/// `WebMCP`) events pushed onto the stream, text-input targets + IME composition on the stream,
+/// and a capture rate that follows the clients' `maxFps`).
 ///
 /// **Bump this on every behaviour-changing fork patch.** fleetmux compares it against each live daemon's
 /// `.build` sidecar and only reaps + respawns daemons whose build differs — leave it alone and a
@@ -6474,7 +6476,7 @@ fn format_state_show_text(data: &serde_json::Value) -> Option<String> {
 /// `CARGO_PKG_VERSION` stays clean semver (daemon↔CLI compat check in `connection.rs`, the `.version` file,
 /// and wire/MCP `version` JSON all rely on an exact match). Lets `agent-browser --version` reveal at a glance
 /// that PATH is the fork, not a stray official 0.32.3.
-pub const FORK_VERSION_MARKER: &str = "+fleetmux.9";
+pub const FORK_VERSION_MARKER: &str = "+fleetmux.10";
 
 /// The fork build id: `CARGO_PKG_VERSION` + [`FORK_VERSION_MARKER`] (e.g. `0.32.3+fleetmux`). Single source of
 /// truth shared by `--version` (below) and the `<session>.build` sidecar the daemon writes (`native/daemon.rs`).

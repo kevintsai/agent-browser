@@ -4,6 +4,7 @@ mod dashboard;
 mod discovery;
 mod http;
 pub(crate) mod origin;
+mod pacing;
 mod text_input;
 mod websocket;
 
@@ -284,6 +285,9 @@ pub struct StreamServer {
     /// to the newest frame instead of draining a stale ordered backlog.
     frame_watch: watch::Sender<Option<Arc<StreamFrame>>>,
     client_count: Arc<Mutex<usize>>,
+    /// fleetmux fork: the rate the connected clients need, which is the rate Chrome captures at.
+    #[cfg(test)]
+    capture_demand: Arc<pacing::CaptureDemand>,
     client_slot: Arc<RwLock<Option<Arc<CdpClient>>>>,
     firefox_live: Arc<RwLock<Option<FirefoxLive>>>,
     /// The active CDP page session ID (from Target.attachToTarget).
@@ -505,6 +509,7 @@ impl StreamServer {
         let (frame_watch_tx, frame_watch_rx) = watch::channel::<Option<Arc<StreamFrame>>>(None);
         let screencast_config = Arc::new(ScreencastConfig::from_env());
         let client_count = Arc::new(Mutex::new(0usize));
+        let capture_demand = Arc::new(pacing::CaptureDemand::default());
         let client_notify = Arc::new(Notify::new());
         let screencasting = Arc::new(Mutex::new(false));
         let cdp_session_id = Arc::new(RwLock::new(None::<String>));
@@ -520,6 +525,7 @@ impl StreamServer {
 
         let frame_tx_clone = frame_tx.clone();
         let client_count_clone = client_count.clone();
+        let capture_demand_accept = capture_demand.clone();
         let client_slot_clone = client_slot.clone();
         let notify_clone = client_notify.clone();
         let idle_activity_clone = idle_activity.clone();
@@ -542,6 +548,7 @@ impl StreamServer {
                 frame_tx_clone,
                 frame_watch_accept,
                 client_count_clone,
+                capture_demand_accept,
                 client_slot_clone,
                 firefox_live_accept,
                 notify_clone,
@@ -565,6 +572,7 @@ impl StreamServer {
         let client_notify_bg = client_notify.clone();
         let screencasting_bg = screencasting.clone();
         let client_count_bg = client_count.clone();
+        let capture_demand_bg = capture_demand.clone();
         let cdp_session_bg = cdp_session_id.clone();
         let vw_bg = viewport_width.clone();
         let vh_bg = viewport_height.clone();
@@ -583,6 +591,7 @@ impl StreamServer {
                 client_notify_bg,
                 screencasting_bg,
                 client_count_bg,
+                capture_demand_bg,
                 cdp_session_bg,
                 vw_bg,
                 vh_bg,
@@ -603,6 +612,8 @@ impl StreamServer {
                 frame_watch: frame_watch_tx,
                 screencast_config,
                 client_count,
+                #[cfg(test)]
+                capture_demand,
                 client_slot: client_slot.clone(),
                 firefox_live,
                 cdp_session_id,
@@ -1040,6 +1051,43 @@ mod tests {
             Some("unchanged")
         );
         assert!(server.frame_watch.borrow().is_some());
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_capture_demand_follows_clients_joining_reconfiguring_and_leaving() {
+        let (server, _slot) = StreamServer::start_without_client(
+            0,
+            "capture-demand".to_string(),
+            true,
+            Arc::new(IdleActivity::new()),
+        )
+        .await
+        .expect("server start");
+        let reaches = |expected: u32| {
+            let demand = server.capture_demand.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while demand.max_fps() != expected {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("demand never became {expected}"));
+            }
+        };
+        let mut slow = connect_client_to(server.port(), "/?maxFps=10").await;
+        reaches(10).await;
+        let fast = connect_client_to(server.port(), "/?maxFps=60").await;
+        reaches(60).await;
+        drop(fast);
+        reaches(10).await;
+        slow.send(Message::Text(
+            r#"{"type":"config","maxFps":15}"#.to_string(),
+        ))
+        .await
+        .unwrap();
+        reaches(15).await;
         server.shutdown().await;
     }
 

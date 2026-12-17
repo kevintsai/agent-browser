@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use tokio::sync::{broadcast, watch, Mutex, RwLock};
+use tokio::time::Instant;
 
 use crate::native::cdp::client::CdpClient;
 use crate::native::cdp::types::{session_matches, CdpEvent, ExceptionThrownEvent};
 use crate::native::network;
 
+use super::pacing::{CaptureDemand, CapturePacer};
 use super::timestamp_ms;
 
 /// Capture time of a screencast frame, in epoch milliseconds.
@@ -217,6 +219,7 @@ pub(super) async fn cdp_event_loop(
     client_notify: Arc<tokio::sync::Notify>,
     screencasting: Arc<Mutex<bool>>,
     client_count: Arc<Mutex<usize>>,
+    capture_demand: Arc<CaptureDemand>,
     cdp_session_id: Arc<RwLock<Option<String>>>,
     viewport_width: Arc<Mutex<u32>>,
     viewport_height: Arc<Mutex<u32>>,
@@ -285,17 +288,10 @@ pub(super) async fn cdp_event_loop(
                     // times `deviceScaleFactor`, and Chrome downscales the capture to fit the cap. Capping
                     // at the CSS size therefore throws away a Retina client's extra resolution — the client
                     // then upscales a 1x image and every glyph goes soft.
-                    let (cap_w, cap_h) = super::capture_dims(vw, vh, vscale);
                     let _ = client_arc
                         .send_command(
                             "Page.startScreencast",
-                            Some(json!({
-                                "format": "jpeg",
-                                "quality": screencast_config.quality,
-                                "maxWidth": screencast_config.max_width.unwrap_or(cap_w),
-                                "maxHeight": screencast_config.max_height.unwrap_or(cap_h),
-                                "everyNthFrame": 1,
-                            })),
+                            Some(live_cast_params(&screencast_config, vw, vh, vscale)),
                             session_id.as_deref(),
                         )
                         .await;
@@ -357,8 +353,13 @@ pub(super) async fn cdp_event_loop(
                 let mut seed_in_flight = supports_same_document_navigation;
                 let mut active_main_frame_id = None;
                 let mut pending_same_document = VecDeque::<(Option<String>, String, String)>::new();
+                let mut pacer = CapturePacer::default();
 
                 loop {
+                    // Read every pass: `client_notify` wakes the loop when a client changes its cap.
+                    pacer.set_max_fps(capture_demand.max_fps());
+                    let ack_at = pacer.ack_at(Instant::now());
+                    let recapture_at = pacer.recapture_at();
                     tokio::select! {
                         biased;
 
@@ -462,6 +463,11 @@ pub(super) async fn cdp_event_loop(
                                 break;
                             }
                         }
+                        _ = sleep_until_some(ack_at) => {
+                            if let Some(cast) = pacer.take_due_ack(Instant::now()) {
+                                ack_live_frame(&client_arc, session_id.as_deref(), cast).await;
+                            }
+                        }
                         event = async {
                             match queued_events.pop_front() {
                                 Some(event) => Ok(event),
@@ -561,11 +567,17 @@ pub(super) async fn cdp_event_loop(
                                             continue;
                                         }
                                         if let Some(sid) = evt.params.get("sessionId").and_then(|v| v.as_i64()) {
-                                            let _ = client_arc.send_command(
-                                                "Page.screencastFrameAck",
-                                                Some(json!({ "sessionId": sid })),
-                                                evt.session_id.as_deref(),
-                                            ).await;
+                                            // Acknowledged here when due, otherwise by the paced arm above.
+                                            let now = Instant::now();
+                                            pacer.frame_arrived(sid, now);
+                                            if let Some(cast) = pacer.take_due_ack(now) {
+                                                ack_live_frame(
+                                                    &client_arc,
+                                                    session_id.as_deref(),
+                                                    cast,
+                                                )
+                                                .await;
+                                            }
                                         }
 
                                         if let Some(data) = evt.params.get("data").and_then(|v| v.as_str()) {
@@ -751,6 +763,23 @@ pub(super) async fn cdp_event_loop(
                                 Err(broadcast::error::RecvError::Closed) => break,
                             }
                         }
+                        // Last, so a frame already waiting wins over asking for another one.
+                        _ = sleep_until_some(recapture_at) => {
+                            pacer.recaptured();
+                            // An explicit `screencast_stop` also ends this cast; do not bring it back.
+                            if supports_screencast && *screencasting.lock().await {
+                                let _ = client_arc
+                                    .send_command_no_params("Page.stopScreencast", session_id.as_deref())
+                                    .await;
+                                let _ = client_arc
+                                    .send_command(
+                                        "Page.startScreencast",
+                                        Some(live_cast_params(&screencast_config, vw, vh, vscale)),
+                                        session_id.as_deref(),
+                                    )
+                                    .await;
+                            }
+                        }
                     }
                 }
             } else {
@@ -772,6 +801,35 @@ pub(super) async fn cdp_event_loop(
             }
             drop(guard);
         }
+    }
+}
+
+/// `Page.startScreencast` params for the live stream.
+fn live_cast_params(config: &super::ScreencastConfig, vw: u32, vh: u32, scale: f64) -> Value {
+    let (cap_w, cap_h) = super::capture_dims(vw, vh, scale);
+    json!({
+        "format": "jpeg",
+        "quality": config.quality,
+        "maxWidth": config.max_width.unwrap_or(cap_w),
+        "maxHeight": config.max_height.unwrap_or(cap_h),
+        "everyNthFrame": 1,
+    })
+}
+
+async fn ack_live_frame(client: &CdpClient, session_id: Option<&str>, cast: i64) {
+    let _ = client
+        .send_command(
+            "Page.screencastFrameAck",
+            Some(json!({ "sessionId": cast })),
+            session_id,
+        )
+        .await;
+}
+
+async fn sleep_until_some(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1067,6 +1125,18 @@ mod tests {
         methods: Arc<Mutex<Vec<String>>>,
         engine: &str,
     ) -> LoopHarness {
+        let demand = Arc::new(CaptureDemand::default());
+        start_loop_with_demand(active_session, client, events, methods, engine, demand).await
+    }
+
+    async fn start_loop_with_demand(
+        active_session: Option<&str>,
+        client: Arc<CdpClient>,
+        events: mpsc::UnboundedSender<Value>,
+        methods: Arc<Mutex<Vec<String>>>,
+        engine: &str,
+        demand: Arc<CaptureDemand>,
+    ) -> LoopHarness {
         let (frame_tx, messages) = broadcast::channel(64);
         let (frame_watch, frames) = watch::channel(None);
         let client_slot = Arc::new(RwLock::new(Some(client)));
@@ -1087,6 +1157,7 @@ mod tests {
             client_notify.clone(),
             Arc::new(Mutex::new(false)),
             client_count,
+            demand,
             cdp_session_id.clone(),
             viewport_width.clone(),
             Arc::new(Mutex::new(720)),
@@ -1190,6 +1261,175 @@ mod tests {
             .expect("test frame should be cached");
         let payload: Value = serde_json::from_str(&frame.json).unwrap();
         assert_eq!(payload["data"], data);
+    }
+
+    /// A CDP endpoint that captures like Chrome's `PageHandler`: one frame per 16 ms while the page animates,
+    /// skipped (not queued) while more than two are unacknowledged, and one frame of the current picture on
+    /// every start. `data` is the picture number, so a test can tell which picture a client ended up with.
+    struct FakeChrome {
+        client: Arc<CdpClient>,
+        animating: watch::Sender<bool>,
+        picture: watch::Receiver<u64>,
+        encoded: Arc<std::sync::atomic::AtomicU64>,
+        starts: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    async fn fake_chrome() -> FakeChrome {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "ws://127.0.0.1:{}/devtools/browser/chrome",
+            listener.local_addr().unwrap().port()
+        );
+        let (animating, animating_rx) = watch::channel(true);
+        let (picture_tx, picture) = watch::channel(0u64);
+        let encoded = Arc::new(AtomicU64::new(0));
+        let starts = Arc::new(AtomicU64::new(0));
+        let (encoded_count, start_count) = (encoded.clone(), starts.clone());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut tx, mut rx) = ws.split();
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(16));
+            let (mut cast, mut casting, mut in_flight) = (0i64, false, 0i64);
+            loop {
+                let mut capture = false;
+                tokio::select! {
+                    message = rx.next() => {
+                        let Some(Ok(Message::Text(text))) = message else { break };
+                        let command: Value = serde_json::from_str(&text).unwrap();
+                        let mut result = json!({});
+                        match command["method"].as_str().unwrap() {
+                            "Page.startScreencast" => {
+                                start_count.fetch_add(1, Ordering::SeqCst);
+                                (cast, casting, in_flight) = (cast + 1, true, 0);
+                                capture = true;
+                            }
+                            "Page.stopScreencast" => casting = false,
+                            "Page.screencastFrameAck" if command["params"]["sessionId"] == cast => in_flight -= 1,
+                            "Page.getFrameTree" => {
+                                result = json!({ "frameTree": { "frame": { "id": "main" } } })
+                            }
+                            _ => {}
+                        }
+                        let reply = json!({ "id": command["id"], "result": result });
+                        if tx.send(Message::Text(reply.to_string())).await.is_err() { break }
+                    }
+                    _ = tick.tick() => {
+                        if *animating_rx.borrow() {
+                            picture_tx.send_modify(|n| *n += 1);
+                            capture = true;
+                        }
+                    }
+                }
+                if capture && casting && in_flight <= 2 {
+                    in_flight += 1;
+                    encoded_count.fetch_add(1, Ordering::SeqCst);
+                    let picture = *picture_tx.borrow();
+                    let frame = json!({
+                        "method": "Page.screencastFrame",
+                        "sessionId": "session-1",
+                        "params": { "sessionId": cast, "data": picture.to_string(), "metadata": { "timestamp": 1.0 } }
+                    });
+                    if tx.send(Message::Text(frame.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        FakeChrome {
+            client: Arc::new(CdpClient::connect(&url).await.unwrap()),
+            animating,
+            picture,
+            encoded,
+            starts,
+        }
+    }
+
+    async fn encoded_per_second(chrome: &FakeChrome) -> u64 {
+        use std::sync::atomic::Ordering;
+        // Let the window's opening burst pass, so this measures the steady rate.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let before = chrome.encoded.load(Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        chrome.encoded.load(Ordering::SeqCst) - before
+    }
+
+    async fn start_paced_loop(chrome: &FakeChrome, demand: Arc<CaptureDemand>) -> LoopHarness {
+        let (events, _) = mpsc::unbounded_channel();
+        start_loop_with_demand(
+            Some("session-1"),
+            chrome.client.clone(),
+            events,
+            Arc::new(Mutex::new(Vec::new())),
+            "chrome",
+            demand,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn chrome_encodes_only_as_many_frames_as_the_fastest_client_takes() {
+        let chrome = fake_chrome().await;
+        let demand = Arc::new(CaptureDemand::default());
+        let _slow = demand.join(10);
+        let harness = start_paced_loop(&chrome, demand.clone()).await;
+        let capped = encoded_per_second(&chrome).await;
+        assert!((7..=12).contains(&capped), "cap 10 encoded {capped}/s");
+
+        let fast = demand.join(0);
+        harness.client_notify.notify_one();
+        let uncapped = encoded_per_second(&chrome).await;
+        assert!(
+            uncapped > 30,
+            "an uncapped client gets full rate, not {uncapped}/s"
+        );
+
+        drop(fast);
+        harness.client_notify.notify_one();
+        let capped = encoded_per_second(&chrome).await;
+        assert!(
+            (7..=12).contains(&capped),
+            "back to cap 10, encoded {capped}/s"
+        );
+        stop_loop(harness).await;
+    }
+
+    #[tokio::test]
+    async fn the_last_picture_arrives_after_the_page_stops_changing() {
+        use std::sync::atomic::Ordering;
+        let chrome = fake_chrome().await;
+        let demand = Arc::new(CaptureDemand::default());
+        let _seat = demand.join(10);
+        let harness = start_paced_loop(&chrome, demand).await;
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        assert_eq!(
+            chrome.starts.load(Ordering::SeqCst),
+            1,
+            "no restart while animating"
+        );
+        let shown = |harness: &LoopHarness| {
+            let frame = harness
+                .frames
+                .borrow()
+                .clone()
+                .expect("a frame was published");
+            serde_json::from_str::<Value>(&frame.json).unwrap()["data"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        chrome.animating.send(false).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(shown(&harness), chrome.picture.borrow().to_string());
+
+        // One restart settles it: a still page must not be recaptured over and over.
+        let starts = chrome.starts.load(Ordering::SeqCst);
+        assert!(starts <= 2, "{starts} starts");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(chrome.starts.load(Ordering::SeqCst), starts);
+        stop_loop(harness).await;
     }
 
     /// Reading the float as an integer stamps every frame 0, so no client can
@@ -1680,6 +1920,7 @@ mod tests {
             client_notify.clone(),
             Arc::new(Mutex::new(false)),
             Arc::new(Mutex::new(1)),
+            Arc::new(CaptureDemand::default()),
             Arc::new(RwLock::new(Some("S-ACTIVE".to_string()))),
             Arc::new(Mutex::new(1280)),
             Arc::new(Mutex::new(720)),
